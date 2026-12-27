@@ -1,6 +1,5 @@
 'use client';
 
-import { useEffect } from 'react';
 import { MapContainer, TileLayer, Marker, Popup } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
@@ -30,7 +29,7 @@ export default function MapComponent({ victims }: { victims: any[] }) {
           attribution='&copy; OpenStreetMap'
         />
 
-        {victims.map((victim) => (
+        {victims.filter((victim) => victim.latitude !== null).map((victim) => (
           <Marker
             key={victim.id}
             position={[victim.latitude, victim.longitude]}

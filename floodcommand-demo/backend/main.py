@@ -1,12 +1,13 @@
-from fastapi import FastAPI, WebSocket, Request, Form, Response
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Form, Response
 from twilio.rest import Client
 from fastapi.middleware.cors import CORSMiddleware
-from datetime import datetime
+from datetime import datetime, timezone
 import json
-import asyncio
 import sqlite3
 from pydantic import BaseModel
-import random
+import os
+import re
+import uuid
 
 # ============================================================================
 # DATABASE SETUP (SQLite - zero cloud needed)
@@ -140,9 +141,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-connected_clients = []
-
-import os
+connected_clients: set[WebSocket] = set()
 
 # ============================================================================
 # TWILIO SETUP (Fallback Support)
@@ -170,39 +169,37 @@ class IntakeAgent:
     
     @staticmethod
     def process(message: str, phone: str) -> dict:
-        # Simulate parsing
-        import uuid
-        
         # Mock parsing (pretend we're using Claude)
         words = message.lower()
         
-        # Extract name (mock)
-        name = "Unknown" if "ali" not in words else "Ali"
+        tokens = set(re.findall(r"\w+", words))
         
-        # Extract location
-        location = "Karachi"
+        # Extract name (mock)
+        name = "Ali" if "ali" in tokens else "Unknown"
+        
+        # Extract location. Never guess a city: help would go to the wrong place.
+        location = ""
         for loc_key in LOCATION_MAP.keys():
             if loc_key in words:
                 location = loc_key.title()
                 break
         
         # Extract count
+        # (a number of people, not "6th road" or a phone number)
+        number_words = {"do": 2, "teen": 3, "char": 4, "paanch": 5, "panch": 5, "chay": 6}
+        people = re.search(r"\b(\d{1,3}|" + "|".join(number_words) + r")\s+(?:log|afraad|people|persons?|bachay|bache|children|kids)\b", words)
         count = 1
-        if "2" in message or "do" in words:
-            count = 2
-        elif "3" in message or "teen" in words:
-            count = 3
-        elif "4" in message or "char" in words:
-            count = 4
+        if people:
+            count = int(number_words.get(people[1], people[1]))
         
         # Extract children
         children = 0
-        if "bacha" in words or "child" in words or "kids" in words:
+        if any(w in words for w in ("bacha", "bache", "child", "kids")):
             children = 1
         
         # Extract injuries
         injuries = "no"
-        if "zaakham" in words or "injured" in words or "hurt" in words:
+        if any(w in words for w in ("zaakham", "zakhmi", "injured", "hurt", "bleeding")):
             injuries = "yes"
         
         # Extract danger
@@ -288,13 +285,12 @@ class GeoAgent:
                     "method": "partial_match"
                 }
         
-        # Default to Karachi (fallback)
         return {
-            "latitude": 24.8607,
-            "longitude": 67.0104,
-            "resolved_name": "Karachi (Default)",
-            "confidence": 0.3,
-            "method": "fallback"
+            "latitude": None,
+            "longitude": None,
+            "resolved_name": None,
+            "confidence": 0.0,
+            "method": "unknown"
         }
 
 class DispatchAgent:
@@ -332,7 +328,7 @@ class DispatchAgent:
             distance = DispatchAgent.haversine(victim_lon, victim_lat, ngo_lon, ngo_lat)
             
             # ETA (assume 40 km/h in flood)
-            eta = int((distance / 40) * 60)
+            eta = max(1, round((distance / 40) * 60))
             
             # Score: closer + less busy = better
             score = (100 / (distance + 1)) + (max_cap - capacity) * 10
@@ -362,7 +358,26 @@ class DispatchAgent:
         }
 
 class NotifyAgent:
-    """Simulate SMS notification"""
+    """Tell the victim (by Twilio when set up) and print the NGO's alert"""
+
+    @staticmethod
+    def send(phone: str, text: str) -> bool:
+        for acc in twilio_accounts:
+            try:
+                # Twilio requires the sender to have the "whatsapp:" prefix if the receiver has it
+                sender = acc["sender"].replace("whatsapp:", "")
+                if phone.startswith("whatsapp:"):
+                    sender = f"whatsapp:{sender}"
+                Client(acc["sid"], acc["token"]).messages.create(from_=sender, body=text, to=phone)
+                return True
+            except Exception as e:
+                print(f"[Twilio Fallback] Account {acc['sid'][:6]} failed: {e}. Trying next account...")
+        return False
+
+    @staticmethod
+    def ask_location(phone: str) -> dict:
+        text = "We received your message but not your location. Reply with your city and area, or call 1122 now.\nApna shehar aur ilaqa likh kar bhejein, ya abhi 1122 par call karein."
+        return {"messages_sent": int(NotifyAgent.send(phone, text)), "victim_sms": text}
     
     @staticmethod
     def process(victim_phone: str, victim_name: str, ngo_name: str, eta: int, lat: float, lon: float, severity: int) -> dict:
@@ -387,27 +402,10 @@ Dispatch immediately!
         print(f"\n[SMS TO VICTIM] {victim_msg}")
         print(f"\n[SMS TO NGO] {ngo_msg}")
         
-        if twilio_accounts:
-            for acc in twilio_accounts:
-                try:
-                    twilio_client = Client(acc['sid'], acc['token'])
-                    
-                    # Twilio requires the sender to have the "whatsapp:" prefix if the receiver has it
-                    clean_sender = acc['sender'].replace("whatsapp:", "")
-                    sender = f"whatsapp:{clean_sender}" if victim_phone.startswith("whatsapp:") else clean_sender
-                    
-                    twilio_client.messages.create(
-                        from_=sender,
-                        body=victim_msg,
-                        to=victim_phone
-                    )
-                    print(f"[Twilio] Message sent to victim successfully using account {acc['sid'][:6]}")
-                    break # Success! Exit the fallback loop
-                except Exception as e:
-                    print(f"[Twilio Fallback] Account {acc['sid'][:6]} failed: {e}. Trying next account...")
+        sent = NotifyAgent.send(victim_phone, victim_msg)
         
         return {
-            "messages_sent": 2,
+            "messages_sent": int(sent),
             "victim_sms": victim_msg,
             "ngo_sms": ngo_msg
         }
@@ -419,8 +417,6 @@ Dispatch immediately!
 @app.post("/intake")
 async def handle_intake(request: IntakeRequest):
     """Receive WhatsApp message (simulated)"""
-    import uuid
-    
     victim_id = str(uuid.uuid4())[:8]
     
     # Agent 1: Intake
@@ -433,7 +429,11 @@ async def handle_intake(request: IntakeRequest):
     geo = GeoAgent.process(intake["location"])
     
     # Agent 4: Dispatch
-    dispatch = DispatchAgent.process(geo["latitude"], geo["longitude"], triage["score"])
+    located = geo["latitude"] is not None
+    dispatch = (
+        DispatchAgent.process(geo["latitude"], geo["longitude"], triage["score"])
+        if located else {"ngo_assigned": False}
+    )
     
     # Agent 5: Notify
     if dispatch["ngo_assigned"]:
@@ -446,6 +446,8 @@ async def handle_intake(request: IntakeRequest):
             geo["longitude"],
             triage["score"]
         )
+    elif not located:
+        notify = NotifyAgent.ask_location(request.phone)
     else:
         notify = {"messages_sent": 0}
     
@@ -456,7 +458,7 @@ async def handle_intake(request: IntakeRequest):
               (victim_id, intake["name"], request.phone, intake["location"],
                geo["latitude"], geo["longitude"], triage["score"], intake["injuries"],
                intake["children"], "DISPATCHED" if dispatch["ngo_assigned"] else "PENDING",
-               datetime.now().isoformat(), json.dumps(intake), json.dumps(triage),
+               datetime.now(timezone.utc).isoformat(), json.dumps(intake), json.dumps(triage),
                json.dumps(geo), json.dumps(dispatch)))
     conn.commit()
     conn.close()
@@ -465,11 +467,12 @@ async def handle_intake(request: IntakeRequest):
     result = {
         "victim_id": victim_id,
         "name": intake["name"],
+        "location_text": intake["location"],
         "latitude": geo["latitude"],
         "longitude": geo["longitude"],
         "severity": triage["score"],
         "status": "DISPATCHED" if dispatch["ngo_assigned"] else "PENDING",
-        "created_at": datetime.now().isoformat(),
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "intake": intake,
         "triage": triage,
         "geo": geo,
@@ -478,14 +481,14 @@ async def handle_intake(request: IntakeRequest):
     }
     
     # Send to all WebSocket clients
-    for client in connected_clients:
+    for client in list(connected_clients):
         try:
             await client.send_json({
                 "type": "victim_added",
                 "data": result
             })
-        except:
-            pass
+        except Exception:
+            connected_clients.discard(client)
     
     return result
 
@@ -494,7 +497,7 @@ async def get_victims():
     """Get all victims for map display"""
     conn = sqlite3.connect("victims.db")
     c = conn.cursor()
-    c.execute("SELECT id, name, latitude, longitude, severity, status, created_at FROM victims ORDER BY created_at DESC")
+    c.execute("SELECT id, name, latitude, longitude, severity, status, created_at, location_text, dispatch_response FROM victims ORDER BY created_at DESC LIMIT 200")
     rows = c.fetchall()
     conn.close()
     
@@ -507,7 +510,9 @@ async def get_victims():
             "longitude": row[3],
             "severity": row[4],
             "status": row[5],
-            "created_at": row[6]
+            "created_at": row[6],
+            "location_text": row[7],
+            "dispatch": json.loads(row[8])
         })
     
     return victims
@@ -524,35 +529,35 @@ async def get_stats():
     c.execute("SELECT COUNT(*) FROM victims WHERE status = 'DISPATCHED'")
     dispatched = c.fetchone()[0]
     
-    c.execute("SELECT AVG(CAST(severity AS FLOAT)) FROM victims")
-    avg_severity = c.fetchone()[0] or 0
+    c.execute("SELECT AVG(json_extract(dispatch_response, '$.eta_minutes')) FROM victims")
+    average_eta = c.fetchone()[0] or 0
+    
+    c.execute("SELECT COUNT(*) FROM ngos WHERE capacity < max_capacity")
+    active_ngos = c.fetchone()[0]
     
     conn.close()
     
     return {
         "totalVictims": total,
         "totalDispatched": dispatched,
-        "averageETA": 12,  # Mock
-        "activeNGOs": 15  # Mock
+        "averageETA": round(average_eta),
+        "activeNGOs": active_ngos
     }
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     """WebSocket for real-time updates"""
     await websocket.accept()
-    connected_clients.append(websocket)
+    connected_clients.add(websocket)
     
     try:
+        # Only the server sends here; relaying a visitor's text would let anyone fake a victim.
         while True:
-            data = await websocket.receive_text()
-            # Echo to all clients
-            for client in connected_clients:
-                try:
-                    await client.send_text(data)
-                except:
-                    pass
-    except:
-        connected_clients.remove(websocket)
+            await websocket.receive_text()
+    except WebSocketDisconnect:
+        pass
+    finally:
+        connected_clients.discard(websocket)
 
 @app.get("/health")
 async def health():

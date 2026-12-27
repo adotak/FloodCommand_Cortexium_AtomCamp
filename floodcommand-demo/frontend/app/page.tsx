@@ -5,62 +5,70 @@ import dynamic from 'next/dynamic';
 import AgentFeed from '@/components/AgentFeed';
 import StatsPanel from '@/components/StatsPanel';
 import DemoButton from '@/components/DemoButton';
-import io from 'socket.io-client';
+import { API_URL } from '@/lib/api';
 
 // Map must be dynamically imported because it relies on the window object
 const MapComponent = dynamic(() => import('@/components/Map'), { ssr: false });
 
 export default function Dashboard() {
-  const [socket, setSocket] = useState<any>(null);
   const [victims, setVictims] = useState<any[]>([]);
+  const [online, setOnline] = useState(true);
   const [stats, setStats] = useState({
     totalVictims: 0,
     totalDispatched: 0,
     averageETA: 0,
+    activeNGOs: 0,
   });
 
-  useEffect(() => {
-    // Connect to backend API directly to bypass Vercel env var errors
-    const apiUrl = 'https://floodcommand-backend-540448741613.us-central1.run.app';
-    const newSocket = io(apiUrl, {
-      transports: ['websocket', 'polling'],
-    });
-
-    newSocket.on('connect', () => {
-      console.log('✓ Connected to backend');
-    });
-
-    newSocket.on('victim_added', (message: any) => {
-      if (message.data) {
-        setVictims((prev) => [message.data, ...prev]);
-      }
-    });
-
-    setSocket(newSocket);
-
-    // Fetch initial victims
-    fetchVictims(apiUrl);
-    const interval = setInterval(() => fetchVictims(apiUrl), 5000);
-
-    return () => {
-      clearInterval(interval);
-      newSocket.disconnect();
-    };
-  }, []);
-
-  const fetchVictims = async (apiUrl: string) => {
+  const fetchVictims = async () => {
     try {
-      const res = await fetch(`${apiUrl}/api/victims`);
+      const res = await fetch(`${API_URL}/api/victims`);
+      if (!res.ok) throw new Error(`Backend answered ${res.status}`);
       const data = await res.json();
       setVictims(data);
 
-      const statsRes = await fetch(`${apiUrl}/api/stats`);
+      const statsRes = await fetch(`${API_URL}/api/stats`);
       const statsData = await statsRes.json();
       setStats(statsData);
+      setOnline(true);
     } catch (error) {
       console.error('Error fetching API:', error);
+      setOnline(false);
     }
   };
+
+  useEffect(() => {
+    // The backend speaks plain WebSocket (not Socket.IO). New victims arrive here at once;
+    // the poll below covers any time the connection is down.
+    let socket: WebSocket | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+
+    const connect = () => {
+      socket = new WebSocket(`${API_URL.replace(/^http/, 'ws')}/ws`);
+      socket.onmessage = (event) => {
+        const message = JSON.parse(event.data);
+        if (message.type === 'victim_added') {
+          const victim = { ...message.data, id: message.data.victim_id };
+          setVictims((prev) => [victim, ...prev.filter((v) => v.id !== victim.id)]);
+        }
+      };
+      socket.onclose = () => {
+        if (!closed) retry = setTimeout(connect, 5000);
+      };
+    };
+
+    connect();
+    fetchVictims();
+    const interval = setInterval(fetchVictims, 5000);
+
+    return () => {
+      closed = true;
+      clearInterval(interval);
+      clearTimeout(retry);
+      socket?.close();
+    };
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#0A0F1C] text-slate-200 p-6 font-sans relative overflow-hidden">
@@ -69,7 +77,7 @@ export default function Dashboard() {
       <div className="absolute bottom-[-10%] right-[-10%] w-96 h-96 bg-purple-600/20 rounded-full blur-[120px] pointer-events-none" />
 
       <div className="max-w-7xl mx-auto relative z-10">
-        <header className="mb-8 flex items-center justify-between border-b border-slate-800 pb-6">
+        <header className="mb-8 flex flex-wrap gap-4 items-center justify-between border-b border-slate-800 pb-6">
           <div>
             <h1 className="text-4xl font-extrabold tracking-tight text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-cyan-300 mb-2">
               FloodCommand
@@ -80,15 +88,17 @@ export default function Dashboard() {
           </div>
           <div className="flex items-center gap-3 bg-slate-800/50 px-4 py-2 rounded-full border border-slate-700/50 backdrop-blur-md">
             <span className="relative flex h-3 w-3">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-              <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500"></span>
+              {online && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>}
+              <span className={`relative inline-flex rounded-full h-3 w-3 ${online ? 'bg-emerald-500' : 'bg-red-500'}`}></span>
             </span>
-            <span className="text-sm font-semibold text-emerald-400 tracking-wide">SYSTEM ACTIVE</span>
+            <span className={`text-sm font-semibold tracking-wide ${online ? 'text-emerald-400' : 'text-red-400'}`}>
+              {online ? 'SYSTEM ACTIVE' : 'BACKEND OFFLINE'}
+            </span>
           </div>
         </header>
 
         {/* Demo Controls */}
-        <DemoButton onVictimAdded={() => fetchVictims('https://floodcommand-backend-540448741613.us-central1.run.app')} />
+        <DemoButton onVictimAdded={fetchVictims} />
 
         {/* Main Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 mt-8">

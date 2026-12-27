@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { API_URL, DEMO_PHONE } from '@/lib/api';
 
 const DEMO_MESSAGES = [
   {
@@ -20,21 +21,23 @@ const DEMO_MESSAGES = [
 export default function DemoButton({ onVictimAdded }: any) {
   const [loadingIndex, setLoadingIndex] = useState<number | null>(null);
 
+  const [failed, setFailed] = useState(false);
+
   const sendMessage = async (message: string, idx: number) => {
     setLoadingIndex(idx);
+    setFailed(false);
     try {
-      const apiUrl = 'https://floodcommand-backend-540448741613.us-central1.run.app';
-      const response = await fetch(`${apiUrl}/intake`, {
+      const response = await fetch(`${API_URL}/intake`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: message,
-          phone: "whatsapp:+923496563463", // Your exact Sandbox verified phone number
+          phone: DEMO_PHONE,
         }),
       });
 
-      await response.json();
-      
+      if (!response.ok) throw new Error(`Backend answered ${response.status}`);
+
       // Refresh UI quickly
       setTimeout(() => {
         onVictimAdded();
@@ -42,6 +45,7 @@ export default function DemoButton({ onVictimAdded }: any) {
 
     } catch (error) {
       console.error('Error sending message:', error);
+      setFailed(true);
     } finally {
       setLoadingIndex(null);
     }
@@ -69,11 +73,17 @@ export default function DemoButton({ onVictimAdded }: any) {
         </div>
       </div>
 
+      {failed && (
+        <p role="alert" className="mb-4 text-sm text-red-400">
+          The message could not be sent. The backend may be offline.
+        </p>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {DEMO_MESSAGES.map((msg, idx) => (
           <div key={idx} className="bg-slate-900/60 border border-slate-700/50 rounded-xl p-4 flex flex-col justify-between hover:border-slate-600 transition-colors group">
             <div className="mb-4">
-              <p className="font-semibold text-slate-200 text-sm leading-snug">"{msg.text}"</p>
+              <p className="font-semibold text-slate-200 text-sm leading-snug">&ldquo;{msg.text}&rdquo;</p>
               <p className="text-xs text-slate-500 mt-2 italic font-mono">{msg.translation}</p>
             </div>
             <button
