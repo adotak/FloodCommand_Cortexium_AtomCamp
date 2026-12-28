@@ -1,9 +1,5 @@
 fastapi
-uvicorn
+uvicorn[standard]
 pydantic
-geopy
-aiohttp
-python-socketio
-python-socketio[client]
 twilio
 python-multipart

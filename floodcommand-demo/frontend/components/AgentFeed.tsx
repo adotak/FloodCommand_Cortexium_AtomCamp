@@ -1,24 +1,22 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-
 interface Agent {
   name: string;
-  color: string;
+  badge: string; // full class names, so Tailwind can find them
+  text: string;
   icon: string;
 }
 
 const AGENTS: Record<string, Agent> = {
-  INTAKE: { name: 'Intake', color: 'blue', icon: '📥' },
-  TRIAGE: { name: 'Triage', color: 'yellow', icon: '⚖️' },
-  GEO: { name: 'Geo', color: 'purple', icon: '📍' },
-  DISPATCH: { name: 'Dispatch', color: 'emerald', icon: '🚁' },
-  NOTIFY: { name: 'Notify', color: 'pink', icon: '💬' },
+  INTAKE: { name: 'Intake', badge: 'bg-blue-500/20 border-blue-500/30', text: 'text-blue-400', icon: '📥' },
+  TRIAGE: { name: 'Triage', badge: 'bg-yellow-500/20 border-yellow-500/30', text: 'text-yellow-400', icon: '⚖️' },
+  GEO: { name: 'Geo', badge: 'bg-purple-500/20 border-purple-500/30', text: 'text-purple-400', icon: '📍' },
+  DISPATCH: { name: 'Dispatch', badge: 'bg-emerald-500/20 border-emerald-500/30', text: 'text-emerald-400', icon: '🚁' },
+  NOTIFY: { name: 'Notify', badge: 'bg-pink-500/20 border-pink-500/30', text: 'text-pink-400', icon: '💬' },
 };
 
 export default function AgentFeed({ victims }: { victims: any[] }) {
   const logs: any[] = [];
-  const feedEndRef = useRef<HTMLDivElement>(null);
 
   // Generate logs from victims
   victims.forEach((victim) => {
@@ -27,7 +25,7 @@ export default function AgentFeed({ victims }: { victims: any[] }) {
     logs.push({
       timestamp: baseTime,
       agent: 'INTAKE',
-      message: `Parsed Urdu: "${victim.name}" at ${victim.latitude.toFixed(2)}, ${victim.longitude.toFixed(2)}`,
+      message: `Read message from "${victim.name}"${victim.location_text ? `, ${victim.location_text}` : ''}`,
     });
 
     logs.push({
@@ -39,27 +37,33 @@ export default function AgentFeed({ victims }: { victims: any[] }) {
     logs.push({
       timestamp: new Date(baseTime.getTime() + 1000),
       agent: 'GEO',
-      message: `GPS resolved: ${victim.latitude.toFixed(4)}, ${victim.longitude.toFixed(4)}`,
+      message:
+        victim.latitude === null
+          ? 'Location not recognised: asked the victim for a city'
+          : `GPS resolved: ${victim.latitude.toFixed(4)}, ${victim.longitude.toFixed(4)}`,
     });
 
     logs.push({
       timestamp: new Date(baseTime.getTime() + 1500),
       agent: 'DISPATCH',
-      message: `NGO matched: ${victim.intake?.location || 'Location'} region`,
+      message: victim.dispatch?.ngo_assigned
+        ? `NGO matched: ${victim.dispatch.ngo_name}, ${victim.dispatch.distance_km} km away`
+        : victim.latitude === null
+          ? 'On hold until the location is known'
+          : 'No NGO with free capacity',
     });
 
     logs.push({
       timestamp: new Date(baseTime.getTime() + 2000),
       agent: 'NOTIFY',
-      message: `2x SMS sent: Victim + NGO (ETA: ~12 min)`,
+      message: victim.dispatch?.ngo_assigned
+        ? `Prepared alerts for victim and NGO (ETA: ${victim.dispatch.eta_minutes} min)`
+        : 'Reply prepared for the victim',
     });
   });
 
   // Sort by timestamp (newest first)
   const sortedLogs = logs.sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime()).slice(0, 50);
-
-  // Auto-scroll effect is cool, but newest at top is better for dashboards
-  // useEffect(() => { feedEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [sortedLogs]);
 
   return (
     <div className="bg-slate-800/40 backdrop-blur-xl border border-slate-700/50 rounded-2xl p-6 shadow-2xl relative overflow-hidden h-96 flex flex-col">
@@ -78,7 +82,7 @@ export default function AgentFeed({ victims }: { victims: any[] }) {
           </div>
         ) : (
           sortedLogs.map((log, idx) => {
-            const agent = AGENTS[log.agent] || { name: log.agent, color: 'gray', icon: '⚡' };
+            const agent = AGENTS[log.agent] || { name: log.agent, badge: 'bg-gray-500/20 border-gray-500/30', text: 'text-gray-400', icon: '⚡' };
             const isNew = idx < 5; // Highlight newest logs
             
             return (
@@ -88,17 +92,17 @@ export default function AgentFeed({ victims }: { victims: any[] }) {
                   isNew ? 'bg-slate-700/40 border-slate-600 shadow-md transform translate-x-0 opacity-100' : 'bg-transparent border-transparent hover:bg-slate-800/60 opacity-80'
                 }`}
               >
-                <div className={`mt-0.5 w-8 h-8 rounded-full bg-${agent.color}-500/20 border border-${agent.color}-500/30 flex items-center justify-center text-sm shadow-inner`}>
+                <div className={`mt-0.5 w-8 h-8 rounded-full border ${agent.badge} flex items-center justify-center text-sm shadow-inner`}>
                   {agent.icon}
                 </div>
                 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className={`text-xs font-bold uppercase tracking-wider text-${agent.color}-400`}>
+                    <span className={`text-xs font-bold uppercase tracking-wider ${agent.text}`}>
                       {agent.name}
                     </span>
                     <span className="text-[10px] text-slate-500 font-mono tracking-tighter whitespace-nowrap bg-slate-900/50 px-2 py-0.5 rounded-full">
-                      {log.timestamp.toLocaleTimeString(undefined, { hour12: false, fractionalSecondDigits: 2 })}
+                      {log.timestamp.toLocaleTimeString(undefined, { hour12: false })}
                     </span>
                   </div>
                   <p className="text-sm text-slate-300 font-mono leading-relaxed break-words">
@@ -109,7 +113,6 @@ export default function AgentFeed({ victims }: { victims: any[] }) {
             );
           })
         )}
-        <div ref={feedEndRef} />
       </div>
     </div>
   );
